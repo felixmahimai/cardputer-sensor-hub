@@ -146,8 +146,8 @@ void setup() {
     cfg.internal_spk = false;
     M5.begin(cfg);
 
-    // Rotation 2 sets upright 240x135 Landscape (keyboard at bottom)
-    M5.Display.setRotation(2);
+    // 0 = Upright 240x135 Landscape (Keyboard at bottom)
+    M5.Display.setRotation(0);
     M5.Display.setBrightness(160);
     renderStaticUI();
 
