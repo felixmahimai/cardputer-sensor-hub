@@ -9,23 +9,23 @@
 #define SCROLL_ADDR  0x40
 #define BME688_ADDR  0x77
 #define IMU_ADDR     0x68
+#define BAT_ADC_PIN  10
 
 Adafruit_BME680 bme(&Wire);
 bool bmeReady = false;
 
 struct SensorData {
-    // ENV Pro
     float temperature = 0.0f;
     float humidity = 0.0f;
     float pressure = 0.0f;
     float gasResistanceKOhms = 0.0f;
-    // Scroll Unit
     int16_t scrollCounter = 0;
     bool scrollPressed = false;
-    // External IMU
     int16_t ax = 0, ay = 0, az = 0;
     float pitch = 0.0f;
     float roll = 0.0f;
+    int batMv = 0;
+    int batPct = 0;
 } liveData;
 
 int8_t scrollPort = -1;
@@ -46,11 +46,9 @@ bool probeAddress(uint8_t addr) {
     return (Wire.endTransmission() == 0);
 }
 
-// Write RGB LED color to Scroll Unit register 0x30 (r, g, b)
 void setScrollRGB(uint8_t channel, uint8_t r, uint8_t g, uint8_t b) {
     selectPaHubChannel(channel);
-    delayMicroseconds(30);
-
+    delayMicroseconds(25);
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x30);
     Wire.write(r);
@@ -61,9 +59,9 @@ void setScrollRGB(uint8_t channel, uint8_t r, uint8_t g, uint8_t b) {
 
 void readScrollUnit(uint8_t channel) {
     selectPaHubChannel(channel);
-    delayMicroseconds(30);
+    delayMicroseconds(25);
 
-    // Read 16-bit encoder counter (Register 0x10)
+    // Encoder
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x10);
     if (Wire.endTransmission() == 0) {
@@ -75,8 +73,7 @@ void readScrollUnit(uint8_t channel) {
         }
     }
 
-    // Read momentary push button state (Register 0x20)
-    // Active LOW: 0x00 = PRESSED, 0x01 = IDLE
+    // Button: Active LOW
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x20);
     if (Wire.endTransmission() == 0) {
@@ -86,30 +83,26 @@ void readScrollUnit(uint8_t channel) {
         }
     }
 
-    // Dynamic RGB LED Feedback on Scroll Unit
     if (liveData.scrollPressed) {
-        setScrollRGB(channel, 255, 0, 80); // Bright Magenta-Red when clicked
+        setScrollRGB(channel, 255, 0, 80);
     } else {
-        uint8_t hueShift = (uint8_t)(abs(liveData.scrollCounter) * 16);
-        setScrollRGB(channel, 0, 180 - (hueShift % 120), 40 + (hueShift % 180));
+        uint8_t hue = (uint8_t)(abs(liveData.scrollCounter) * 12);
+        setScrollRGB(channel, 0, 160 - (hue % 100), 40 + (hue % 160));
     }
 }
 
 void initIMU(uint8_t channel) {
     selectPaHubChannel(channel);
-    delayMicroseconds(30);
-
-    // Wake up MPU6886 / standard 6-axis power register
+    delayMicroseconds(25);
     Wire.beginTransmission(IMU_ADDR);
-    Wire.write(0x6B);
+    Wire.write(0x6B); // Wake MPU6886 / 6-axis
     Wire.write(0x00);
     Wire.endTransmission();
 }
 
 void readIMU(uint8_t channel) {
     selectPaHubChannel(channel);
-    delayMicroseconds(30);
-
+    delayMicroseconds(25);
     Wire.beginTransmission(IMU_ADDR);
     Wire.write(0x3B);
     if (Wire.endTransmission() == 0) {
@@ -119,13 +112,12 @@ void readIMU(uint8_t channel) {
             liveData.ay = (int16_t)((Wire.read() << 8) | Wire.read());
             liveData.az = (int16_t)((Wire.read() << 8) | Wire.read());
 
-            // Convert Accel to Pitch & Roll Angles
-            float axF = (float)liveData.ax;
-            float ayF = (float)liveData.ay;
-            float azF = (float)liveData.az;
+            float ax = (float)liveData.ax;
+            float ay = (float)liveData.ay;
+            float az = (float)liveData.az;
 
-            liveData.pitch = atan2(ayF, sqrt(axF * axF + azF * azF)) * 180.0f / M_PI;
-            liveData.roll  = atan2(-axF, azF) * 180.0f / M_PI;
+            liveData.pitch = atan2(-ax, sqrt(ay * ay + az * az)) * 180.0f / M_PI;
+            liveData.roll  = atan2(ay, az) * 180.0f / M_PI;
         }
     }
 }
@@ -148,11 +140,11 @@ void scanPorts() {
             envPort = ch;
             if (!bmeReady) {
                 if (bme.begin(BME688_ADDR)) {
-                    bme.setTemperatureOversampling(BME680_OS_8X);
+                    bme.setTemperatureOversampling(BME680_OS_4X);
                     bme.setHumidityOversampling(BME680_OS_2X);
                     bme.setPressureOversampling(BME680_OS_4X);
                     bme.setIIRFilterSize(BME680_FILTER_SIZE_3);
-                    bme.setGasHeater(320, 150); // 320°C for 150 ms
+                    bme.setGasHeater(320, 150);
                     bmeReady = true;
                 }
             }
@@ -163,13 +155,25 @@ void scanPorts() {
 
 void readENV(uint8_t channel) {
     selectPaHubChannel(channel);
-    delayMicroseconds(30);
+    delayMicroseconds(25);
     if (bmeReady && bme.performReading()) {
         liveData.temperature = bme.temperature;
         liveData.humidity    = bme.humidity;
         liveData.pressure    = bme.pressure / 100.0F;
         liveData.gasResistanceKOhms = bme.gas_resistance / 1000.0F;
     }
+}
+
+void updateBattery() {
+    // Read raw ADC millivolts on Cardputer ADV battery sense pin
+    uint32_t mv = analogReadMilliVolts(BAT_ADC_PIN) * 2;
+    if (mv < 2500) mv = 0; // Filter noise
+    liveData.batMv = mv;
+
+    // Standard 3.3V to 4.15V LiPo curve
+    if (mv >= 4150) liveData.batPct = 100;
+    else if (mv <= 3300) liveData.batPct = 0;
+    else liveData.batPct = (int)((mv - 3300) * 100 / 850);
 }
 
 void renderStaticUI() {
@@ -184,7 +188,7 @@ void renderStaticUI() {
 void renderUI() {
     M5.Display.setTextSize(1);
 
-    // 1. Scroll Unit Status
+    // 1. Scroll Unit
     M5.Display.setCursor(6, 22);
     M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
     if (scrollPort != -1) {
@@ -194,22 +198,31 @@ void renderUI() {
         M5.Display.drawString("Scroll: [Disconnected]           ", 6, 22);
     }
 
-    // 2. ENV Pro Status (Temp, Hum, Pressure, Gas Resistance)
+    // 2. ENV Pro
     M5.Display.setCursor(6, 38);
     if (envPort != -1) {
         M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
         M5.Display.printf("ENV [CH%d]: %4.1fC | %4.1f%% | %5.0fhPa", 
             envPort, liveData.temperature, liveData.humidity, liveData.pressure);
+
         M5.Display.setCursor(14, 52);
         M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-        M5.Display.printf("Gas/VOC: %5.1f kOhm             ", liveData.gasResistanceKOhms);
+        const char* airState = liveData.gasResistanceKOhms > 120.0f ? "CLEAN" : 
+                              (liveData.gasResistanceKOhms > 40.0f ? "NORMAL" : "ALERT");
+        uint16_t airColor = liveData.gasResistanceKOhms > 120.0f ? TFT_GREEN : 
+                           (liveData.gasResistanceKOhms > 40.0f ? TFT_YELLOW : TFT_RED);
+        M5.Display.printf("Gas/VOC: %5.1f kOhm [", liveData.gasResistanceKOhms);
+        M5.Display.setTextColor(airColor, TFT_BLACK);
+        M5.Display.printf("%-6s", airState);
+        M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+        M5.Display.print("]  ");
     } else {
         M5.Display.setTextColor(TFT_RED, TFT_BLACK);
         M5.Display.drawString("ENV Pro: [Disconnected]          ", 6, 38);
         M5.Display.drawString("                                 ", 14, 52);
     }
 
-    // 3. IMU Status (Pitch & Roll in Degrees)
+    // 3. IMU
     M5.Display.setCursor(6, 68);
     if (imuPort != -1) {
         M5.Display.setTextColor(TFT_YELLOW, TFT_BLACK);
@@ -219,8 +232,8 @@ void renderUI() {
         M5.Display.printf("Pitch: %+5.1f deg | Roll: %+5.1f deg  ", liveData.pitch, liveData.roll);
         M5.Display.setCursor(14, 96);
         M5.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-        M5.Display.printf("Raw mG: X:%-4d Y:%-4d Z:%-4d", 
-            liveData.ax / 16, liveData.ay / 16, liveData.az / 16);
+        M5.Display.printf("Tilt: [X:%-4d Y:%-4d Z:%-4d]   ", 
+            liveData.ax / 100, liveData.ay / 100, liveData.az / 100);
     } else {
         M5.Display.setTextColor(TFT_RED, TFT_BLACK);
         M5.Display.drawString("IMU: [Disconnected]              ", 6, 68);
@@ -228,24 +241,17 @@ void renderUI() {
         M5.Display.drawString("                                 ", 14, 96);
     }
 
-    // Battery Status
+    // Footer: Real Battery ADC Voltage and Percentage
     M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     M5.Display.setCursor(6, 122);
-    int batPercent = (int)M5.Power.getBatteryLevel();
-    int batMv = M5.Power.getBatteryVoltage();
-    auto chgState = M5.Power.isCharging();
-
-    if (batMv > 0) {
-        M5.Display.printf("Bat: %3d%% (%1.2fV)%s | Btn: G0", 
-            batPercent < 0 ? 0 : (batPercent > 100 ? 100 : batPercent),
-            batMv / 1000.0f,
-            (chgState == m5::Power_Class::is_charging) ? " [CHG]" : "      ");
+    if (liveData.batMv > 3000) {
+        M5.Display.printf("Bat: %3d%% (%1.2fV) | Btn: G0 (Dim)", 
+            liveData.batPct, liveData.batMv / 1000.0f);
     } else {
-        M5.Display.printf("USB Powered | Btn: G0 (Cycle Br)");
+        M5.Display.printf("Power: External USB | Btn: G0       ");
     }
 }
 
-// Hardware button G0 cycles backlight brightness
 void handleHardwareButtons() {
     if (M5.BtnA.wasClicked()) {
         brightnessIndex = (brightnessIndex + 1) % 3;
@@ -258,34 +264,47 @@ void setup() {
     cfg.internal_spk = false;
     M5.begin(cfg);
 
+    pinMode(BAT_ADC_PIN, INPUT);
+
     M5.Display.setRotation(0);
     M5.Display.setBrightness(brightnessLevels[brightnessIndex]);
     renderStaticUI();
 
     Wire.begin(GROVE_SDA, GROVE_SCL, 400000UL);
     scanPorts();
+    updateBattery();
     renderUI();
 }
 
-unsigned long lastPoll = 0;
-unsigned long lastScan = 0;
+unsigned long lastFastPoll = 0;
+unsigned long lastEnvPoll  = 0;
+unsigned long lastScan     = 0;
 
 void loop() {
     M5.update();
     handleHardwareButtons();
 
-    if (millis() - lastScan > 3500) {
-        scanPorts();
-        lastScan = millis();
-    }
-
-    if (millis() - lastPoll > 180) {
+    // Fast polling: Scroll Unit & IMU (every 60ms) for responsive rotary dial
+    if (millis() - lastFastPoll > 60) {
         if (scrollPort != -1) readScrollUnit(scrollPort);
-        if (envPort != -1) readENV(envPort);
         if (imuPort != -1) readIMU(imuPort);
         selectPaHubChannel(0xFF);
         renderUI();
-        lastPoll = millis();
+        lastFastPoll = millis();
+    }
+
+    // Slow polling: ENV Pro (every 1800ms) to prevent sensor plate self-heating
+    if (millis() - lastEnvPoll > 1800) {
+        if (envPort != -1) readENV(envPort);
+        updateBattery();
+        selectPaHubChannel(0xFF);
+        lastEnvPoll = millis();
+    }
+
+    // Bus maintenance: Port scanning every 4 seconds
+    if (millis() - lastScan > 4000) {
+        scanPorts();
+        lastScan = millis();
     }
 
     delay(10);
