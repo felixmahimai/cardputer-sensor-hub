@@ -209,56 +209,67 @@ void scanPorts() {
 }
 
 // Draw dashboard on Cardputer LCD
-void renderUI() {
+void renderStaticUI() {
     M5.Display.fillScreen(TFT_BLACK);
     M5.Display.setTextSize(1);
-
-    // Header
     M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
     M5.Display.drawString("Cardputer Sensor Hub", 5, 5);
     M5.Display.drawFastHLine(0, 18, 240, TFT_DARKGREY);
+    M5.Display.drawFastHLine(0, 115, 240, TFT_DARKGREY);
+}
+
+void renderUI() {
+    M5.Display.setTextSize(1);
 
     // Scroll Unit Status
-    M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
     M5.Display.setCursor(5, 25);
+    M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
     if (scrollPort != -1) {
-        M5.Display.printf("Scroll [CH%d]: %d | Btn: %s", 
-            scrollPort, liveData.scrollCounter, liveData.scrollPressed ? "PRESSED" : "IDLE");
+        M5.Display.printf("Scroll [CH%d]: %-5d | Btn: %-7s", 
+            scrollPort, liveData.scrollCounter, liveData.scrollPressed ? "PRESSED" : "IDLE   ");
     } else {
-        M5.Display.drawString("Scroll Unit: [Disconnected]", 5, 25);
+        M5.Display.drawString("Scroll Unit: [Disconnected]       ", 5, 25);
     }
 
     // ENV Pro Status
     M5.Display.setCursor(5, 45);
     if (envPort != -1) {
         M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
-        M5.Display.printf("ENV Pro [CH%d]: Active", envPort);
+        M5.Display.printf("ENV Pro [CH%d]: Active       ", envPort);
         M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
         M5.Display.setCursor(15, 62);
-        M5.Display.printf("Temp:     %.2f C", liveData.temperature);
+        M5.Display.printf("Temp:     %.2f C    ", liveData.temperature);
         M5.Display.setCursor(15, 78);
-        M5.Display.printf("Humidity: %.1f %%", liveData.humidity);
+        M5.Display.printf("Humidity: %.1f %%    ", liveData.humidity);
         M5.Display.setCursor(15, 94);
-        M5.Display.printf("Pressure: %.1f hPa", liveData.pressure);
+        M5.Display.printf("Pressure: %.1f hPa  ", liveData.pressure);
     } else {
         M5.Display.setTextColor(TFT_RED, TFT_BLACK);
-        M5.Display.drawString("ENV Pro: [Disconnected]", 5, 45);
+        M5.Display.drawString("ENV Pro: [Disconnected]       ", 5, 45);
+        M5.Display.drawString("                            ", 15, 62);
+        M5.Display.drawString("                            ", 15, 78);
+        M5.Display.drawString("                            ", 15, 94);
     }
 
     // Battery / Status Footer
-    M5.Display.drawFastHLine(0, 115, 240, TFT_DARKGREY);
     M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     M5.Display.setCursor(5, 122);
-    M5.Display.printf("Bat: %d%% | Hot-plug active", (int)M5.Power.getBatteryLevel());
+    M5.Display.printf("Bat: %3d%% | Hot-plug active     ", (int)M5.Power.getBatteryLevel());
 }
 
 void setup() {
     auto cfg = M5.config();
+    cfg.internal_spk = false;
     M5.begin(cfg);
+
+    // Cardputer ADV landscape orientation and brightness
+    M5.Display.setRotation(0);        // 0 = Normal Landscape (Keyboard at bottom)
+    M5.Display.setBrightness(160);    // Stable PWM backlight level
+    M5.Display.fillScreen(TFT_BLACK);
+
     Wire.begin(GROVE_SDA, GROVE_SCL, 400000UL);
-    M5.Display.setRotation(1);
     scanPorts();
-    renderUI();
+    renderStaticUI();
 }
 
 unsigned long lastPoll = 0;
