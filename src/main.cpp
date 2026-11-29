@@ -86,11 +86,10 @@ void readScrollUnit(uint8_t channel) {
         }
     }
 
-    // Core Update 2: Dynamic RGB LED Feedback on Scroll Unit
+    // Dynamic RGB LED Feedback on Scroll Unit
     if (liveData.scrollPressed) {
         setScrollRGB(channel, 255, 0, 80); // Bright Magenta-Red when clicked
     } else {
-        // Shift hue softly based on rotary dial position
         uint8_t hueShift = (uint8_t)(abs(liveData.scrollCounter) * 16);
         setScrollRGB(channel, 0, 180 - (hueShift % 120), 40 + (hueShift % 180));
     }
@@ -120,7 +119,7 @@ void readIMU(uint8_t channel) {
             liveData.ay = (int16_t)((Wire.read() << 8) | Wire.read());
             liveData.az = (int16_t)((Wire.read() << 8) | Wire.read());
 
-            // Core Update 4: Convert Accel to Pitch & Roll Angles
+            // Convert Accel to Pitch & Roll Angles
             float axF = (float)liveData.ax;
             float ayF = (float)liveData.ay;
             float azF = (float)liveData.az;
@@ -153,7 +152,6 @@ void scanPorts() {
                     bme.setHumidityOversampling(BME680_OS_2X);
                     bme.setPressureOversampling(BME680_OS_4X);
                     bme.setIIRFilterSize(BME680_FILTER_SIZE_3);
-                    // Core Update 3: Enable heater plate for VOC gas reading
                     bme.setGasHeater(320, 150); // 320°C for 150 ms
                     bmeReady = true;
                 }
@@ -170,7 +168,7 @@ void readENV(uint8_t channel) {
         liveData.temperature = bme.temperature;
         liveData.humidity    = bme.humidity;
         liveData.pressure    = bme.pressure / 100.0F;
-        liveData.gasResistanceKOhms = bme.gas_resistance / 1000.0F; // Convert Ohms to kOhms
+        liveData.gasResistanceKOhms = bme.gas_resistance / 1000.0F;
     }
 }
 
@@ -230,55 +228,28 @@ void renderUI() {
         M5.Display.drawString("                                 ", 14, 96);
     }
 
-    // Core Update 5: Battery Status / Voltage Sanitization
+    // Battery Status
     M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     M5.Display.setCursor(6, 122);
     int batPercent = (int)M5.Power.getBatteryLevel();
     int batMv = M5.Power.getBatteryVoltage();
-    bool isCharging = M5.Power.isCharging();
+    auto chgState = M5.Power.isCharging();
 
     if (batMv > 0) {
-        M5.Display.printf("Bat: %3d%% (%1.2fV)%s | Keys: R,S,B", 
+        M5.Display.printf("Bat: %3d%% (%1.2fV)%s | Btn: G0", 
             batPercent < 0 ? 0 : (batPercent > 100 ? 100 : batPercent),
             batMv / 1000.0f,
-            isCharging ? " [CHG]" : "      ");
+            (chgState == m5::Power_Class::is_charging) ? " [CHG]" : "      ");
     } else {
-        M5.Display.printf("USB Powered | Keys: R,S,B       ");
+        M5.Display.printf("USB Powered | Btn: G0 (Cycle Br)");
     }
 }
 
-// Core Update 6: Handle Cardputer Keyboard Hotkeys
-void handleKeyboard() {
-    if (M5.Keyboard.isChange() && M5.Keyboard.isPressed()) {
-        auto key = M5.Keyboard.getKeysState();
-        if (key.word.size() > 0) {
-            char pressedChar = key.word[0];
-
-            // 'R' / 'r' -> Reset encoder counter to 0
-            if (pressedChar == 'r' || pressedChar == 'R') {
-                liveData.scrollCounter = 0;
-                if (scrollPort != -1) {
-                    selectPaHubChannel(scrollPort);
-                    Wire.beginTransmission(SCROLL_ADDR);
-                    Wire.write(0x10);
-                    Wire.write(0x00);
-                    Wire.write(0x00);
-                    Wire.endTransmission();
-                }
-            }
-
-            // 'S' / 's' -> Trigger manual I2C rescan
-            if (pressedChar == 's' || pressedChar == 'S') {
-                scanPorts();
-                renderStaticUI();
-            }
-
-            // 'B' / 'b' -> Cycle backlight brightness (Low -> Med -> High)
-            if (pressedChar == 'b' || pressedChar == 'B') {
-                brightnessIndex = (brightnessIndex + 1) % 3;
-                M5.Display.setBrightness(brightnessLevels[brightnessIndex]);
-            }
-        }
+// Hardware button G0 cycles backlight brightness
+void handleHardwareButtons() {
+    if (M5.BtnA.wasClicked()) {
+        brightnessIndex = (brightnessIndex + 1) % 3;
+        M5.Display.setBrightness(brightnessLevels[brightnessIndex]);
     }
 }
 
@@ -301,7 +272,7 @@ unsigned long lastScan = 0;
 
 void loop() {
     M5.update();
-    handleKeyboard();
+    handleHardwareButtons();
 
     if (millis() - lastScan > 3500) {
         scanPorts();
