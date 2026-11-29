@@ -257,19 +257,28 @@ void renderUI() {
     M5.Display.printf("Bat: %3d%% | Hot-plug active     ", (int)M5.Power.getBatteryLevel());
 }
 
+void renderStaticUI() {
+    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.setTextSize(1);
+    M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
+    M5.Display.drawString("Cardputer Sensor Hub", 5, 5);
+    M5.Display.drawFastHLine(0, 18, 240, TFT_DARKGREY);
+    M5.Display.drawFastHLine(0, 115, 240, TFT_DARKGREY);
+}
+
 void setup() {
     auto cfg = M5.config();
     cfg.internal_spk = false;
     M5.begin(cfg);
 
-    // Cardputer ADV landscape orientation and brightness
-    M5.Display.setRotation(0);        // 0 = Normal Landscape (Keyboard at bottom)
-    M5.Display.setBrightness(160);    // Stable PWM backlight level
-    M5.Display.fillScreen(TFT_BLACK);
+    // Cardputer ADV 240x135 Landscape (Keyboard at bottom)
+    M5.Display.setRotation(1);       // Use 1 for standard landscape; if upside down, use 3
+    M5.Display.setBrightness(160);
+    renderStaticUI();
 
     Wire.begin(GROVE_SDA, GROVE_SCL, 400000UL);
     scanPorts();
-    renderStaticUI();
+    renderUI();
 }
 
 unsigned long lastPoll = 0;
@@ -278,17 +287,15 @@ unsigned long lastScan = 0;
 void loop() {
     M5.update();
 
-    // Hot-plug rescan every 3 seconds
     if (millis() - lastScan > 3000) {
         scanPorts();
         lastScan = millis();
     }
 
-    // Live sensor readout every 200ms
     if (millis() - lastPoll > 200) {
         if (scrollPort != -1) readScrollUnit(scrollPort);
         if (envPort != -1) triggerAndReadBME688(envPort);
-        selectPaHubChannel(0xFF); // Isolate bus
+        selectPaHubChannel(0xFF);
         renderUI();
         lastPoll = millis();
     }
