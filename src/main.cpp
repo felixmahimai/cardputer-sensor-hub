@@ -12,7 +12,6 @@
 #define BME68X_REG_CTRL_MEAS   0x74
 #define BME68X_REG_DATA        0x1D
 
-// Calibration parameters for Bosch BME688
 struct BME688_Calib {
     uint16_t par_t1; int16_t par_t2; int8_t par_t3;
     uint16_t par_p1; int16_t par_p2; int8_t par_p3; int16_t par_p4;
@@ -33,25 +32,21 @@ struct SensorData {
     bool scrollPressed = false;
 } liveData;
 
-// Switch active PaHUB sub-channel (0-5), or 0xFF to disconnect all
 void selectPaHubChannel(uint8_t channel) {
     Wire.beginTransmission(PAHUB_ADDR);
     Wire.write(channel < 6 ? (1 << channel) : 0x00);
     Wire.endTransmission();
 }
 
-// Probe whether an I2C device is attached on the active bus
 bool probeAddress(uint8_t addr) {
     Wire.beginTransmission(addr);
     return (Wire.endTransmission() == 0);
 }
 
-// Read rotary encoder and button state from Scroll Unit
 void readScrollUnit(uint8_t channel) {
     selectPaHubChannel(channel);
     delayMicroseconds(25);
 
-    // Read 16-bit encoder counter (Register 0x10)
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x10);
     if (Wire.endTransmission() == 0) {
@@ -63,7 +58,6 @@ void readScrollUnit(uint8_t channel) {
         }
     }
 
-    // Read momentary push button state (Register 0x20)
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x20);
     if (Wire.endTransmission() == 0) {
@@ -74,7 +68,6 @@ void readScrollUnit(uint8_t channel) {
     }
 }
 
-// Fetch trimming coefficients for Bosch BME688 integer compensation
 void readBME688Calibration() {
     uint8_t coeff1[24], coeff2[14];
 
@@ -116,27 +109,23 @@ void readBME688Calibration() {
     bmeInitialized = true;
 }
 
-// Trigger single measurement and calculate temperature, humidity, pressure
 void triggerAndReadBME688(uint8_t channel) {
     selectPaHubChannel(channel);
     delayMicroseconds(25);
     if (!bmeInitialized) readBME688Calibration();
 
-    // Humidity oversampling x1 (ctrl_hum: 0x72)
     Wire.beginTransmission(BME688_ADDR);
     Wire.write(BME68X_REG_CTRL_HUM);
     Wire.write(0x01);
     Wire.endTransmission();
 
-    // Forced mode: Temp x2, Press x16, Mode 01 (ctrl_meas: 0x74)
     Wire.beginTransmission(BME688_ADDR);
     Wire.write(BME68X_REG_CTRL_MEAS);
     Wire.write((0x02 << 5) | (0x05 << 2) | 0x01);
     Wire.endTransmission();
 
-    delay(30); // Conversion delay
+    delay(30);
 
-    // Burst read raw sensor data (0x1D - 0x24)
     Wire.beginTransmission(BME688_ADDR);
     Wire.write(BME68X_REG_DATA);
     Wire.endTransmission();
@@ -152,14 +141,12 @@ void triggerAndReadBME688(uint8_t channel) {
         uint32_t hum_msb = Wire.read(), hum_lsb = Wire.read();
         uint32_t raw_humidity = (hum_msb << 8) | hum_lsb;
 
-        // Temperature compensation
         int64_t v1 = ((int64_t)raw_temp >> 3) - ((int64_t)bmeCal.par_t1 << 1);
         int64_t v2 = (v1 * (int64_t)bmeCal.par_t2) >> 11;
         int64_t v3 = ((((v1 >> 1) * (v1 >> 1)) >> 12) * ((int64_t)bmeCal.par_t3 << 4)) >> 14;
         bmeCal.t_fine = (int32_t)(v2 + v3);
         liveData.temperature = ((bmeCal.t_fine * 5 + 128) >> 8) / 100.0f;
 
-        // Pressure compensation
         int64_t pv1 = ((int64_t)bmeCal.t_fine >> 1) - 64000;
         int64_t pv2 = ((((pv1 >> 2) * (pv1 >> 2)) >> 11) * (int64_t)bmeCal.par_p6) >> 2;
         pv2 += ((pv1 * (int64_t)bmeCal.par_p5) << 1);
@@ -175,7 +162,6 @@ void triggerAndReadBME688(uint8_t channel) {
             liveData.pressure = (p + ((pv3 + pv4 + ((int64_t)bmeCal.par_p7 << 7)) >> 4)) / 100.0f;
         }
 
-        // Humidity compensation
         int32_t ht = (((int32_t)raw_temp * 5 + 128) >> 8);
         int32_t hv1 = (int32_t)(raw_humidity - ((int32_t)((int32_t)bmeCal.par_h1 << 4))) - 
                       (((ht * (int32_t)bmeCal.par_h3) / 100) >> 1);
@@ -195,7 +181,6 @@ void triggerAndReadBME688(uint8_t channel) {
 int8_t scrollPort = -1;
 int8_t envPort = -1;
 
-// Sweep all 6 channels of the PaHUB for attached units
 void scanPorts() {
     scrollPort = -1;
     envPort = -1;
@@ -208,7 +193,6 @@ void scanPorts() {
     selectPaHubChannel(0xFF);
 }
 
-// Draw dashboard on Cardputer LCD
 void renderStaticUI() {
     M5.Display.fillScreen(TFT_BLACK);
     M5.Display.setTextSize(1);
@@ -221,7 +205,6 @@ void renderStaticUI() {
 void renderUI() {
     M5.Display.setTextSize(1);
 
-    // Scroll Unit Status
     M5.Display.setCursor(5, 25);
     M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
     if (scrollPort != -1) {
@@ -231,7 +214,6 @@ void renderUI() {
         M5.Display.drawString("Scroll Unit: [Disconnected]       ", 5, 25);
     }
 
-    // ENV Pro Status
     M5.Display.setCursor(5, 45);
     if (envPort != -1) {
         M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
@@ -251,19 +233,9 @@ void renderUI() {
         M5.Display.drawString("                            ", 15, 94);
     }
 
-    // Battery / Status Footer
     M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     M5.Display.setCursor(5, 122);
     M5.Display.printf("Bat: %3d%% | Hot-plug active     ", (int)M5.Power.getBatteryLevel());
-}
-
-void renderStaticUI() {
-    M5.Display.fillScreen(TFT_BLACK);
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
-    M5.Display.drawString("Cardputer Sensor Hub", 5, 5);
-    M5.Display.drawFastHLine(0, 18, 240, TFT_DARKGREY);
-    M5.Display.drawFastHLine(0, 115, 240, TFT_DARKGREY);
 }
 
 void setup() {
@@ -271,8 +243,7 @@ void setup() {
     cfg.internal_spk = false;
     M5.begin(cfg);
 
-    // Cardputer ADV 240x135 Landscape (Keyboard at bottom)
-    M5.Display.setRotation(1);       // Use 1 for standard landscape; if upside down, use 3
+    M5.Display.setRotation(1);
     M5.Display.setBrightness(160);
     renderStaticUI();
 
