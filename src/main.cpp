@@ -7,20 +7,27 @@
 #define GROVE_SCL    1
 #define SCROLL_ADDR  0x40
 #define BME688_ADDR  0x77
+#define IMU_ADDR     0x68
 
 Adafruit_BME680 bme(&Wire);
 bool bmeReady = false;
 
 struct SensorData {
+    // ENV Pro
     float temperature = 0.0f;
     float humidity = 0.0f;
     float pressure = 0.0f;
+    // Scroll Unit
     int16_t scrollCounter = 0;
     bool scrollPressed = false;
+    // External IMU
+    int16_t ax = 0, ay = 0, az = 0;
+    int16_t gx = 0, gy = 0, gz = 0;
 } liveData;
 
 int8_t scrollPort = -1;
 int8_t envPort = -1;
+int8_t imuPort = -1;
 
 void selectPaHubChannel(uint8_t channel) {
     Wire.beginTransmission(PAHUB_ADDR);
@@ -58,13 +65,48 @@ void readScrollUnit(uint8_t channel) {
     }
 }
 
+void initIMU(uint8_t channel) {
+    selectPaHubChannel(channel);
+    delayMicroseconds(30);
+
+    // Wake up MPU6886 / standard 6-axis registers (Power Mgmt 1)
+    Wire.beginTransmission(IMU_ADDR);
+    Wire.write(0x6B);
+    Wire.write(0x00);
+    Wire.endTransmission();
+}
+
+void readIMU(uint8_t channel) {
+    selectPaHubChannel(channel);
+    delayMicroseconds(30);
+
+    // Read 6 bytes of accel data starting at ACCEL_XOUT_H (0x3B)
+    Wire.beginTransmission(IMU_ADDR);
+    Wire.write(0x3B);
+    if (Wire.endTransmission() == 0) {
+        Wire.requestFrom((uint8_t)IMU_ADDR, (uint8_t)6);
+        if (Wire.available() >= 6) {
+            liveData.ax = (Wire.read() << 8) | Wire.read();
+            liveData.ay = (Wire.read() << 8) | Wire.read();
+            liveData.az = (Wire.read() << 8) | Wire.read();
+        }
+    }
+}
+
 void scanPorts() {
     scrollPort = -1;
     envPort = -1;
+    imuPort = -1;
+
     for (uint8_t ch = 0; ch < 6; ch++) {
         selectPaHubChannel(ch);
         delayMicroseconds(30);
+
         if (probeAddress(SCROLL_ADDR)) scrollPort = ch;
+        if (probeAddress(IMU_ADDR)) {
+            imuPort = ch;
+            initIMU(ch);
+        }
         if (probeAddress(BME688_ADDR)) {
             envPort = ch;
             if (!bmeReady) {
@@ -87,7 +129,7 @@ void readENV(uint8_t channel) {
     if (bmeReady && bme.performReading()) {
         liveData.temperature = bme.temperature;
         liveData.humidity    = bme.humidity;
-        liveData.pressure    = bme.pressure / 100.0F; // Convert Pa to hPa
+        liveData.pressure    = bme.pressure / 100.0F;
     }
 }
 
@@ -95,50 +137,56 @@ void renderStaticUI() {
     M5.Display.fillScreen(TFT_BLACK);
     M5.Display.setTextSize(1);
     M5.Display.setTextColor(TFT_CYAN, TFT_BLACK);
-    M5.Display.drawString("Cardputer Sensor Hub", 8, 6);
-    M5.Display.drawFastHLine(0, 18, 240, TFT_DARKGREY);
-    M5.Display.drawFastHLine(0, 115, 240, TFT_DARKGREY);
+    M5.Display.drawString("Cardputer Sensor Hub", 6, 4);
+    M5.Display.drawFastHLine(0, 16, 240, TFT_DARKGREY);
+    M5.Display.drawFastHLine(0, 118, 240, TFT_DARKGREY);
 }
 
 void renderUI() {
     M5.Display.setTextSize(1);
 
-    // Scroll Unit Status
-    M5.Display.setCursor(8, 26);
+    // 1. Scroll Unit Status
+    M5.Display.setCursor(6, 22);
     M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
     if (scrollPort != -1) {
         M5.Display.printf("Scroll [CH%d]: %-5d | Btn: %-7s", 
             scrollPort, liveData.scrollCounter, liveData.scrollPressed ? "PRESSED" : "IDLE   ");
     } else {
-        M5.Display.drawString("Scroll Unit: [Disconnected]       ", 8, 26);
+        M5.Display.drawString("Scroll: [Disconnected]           ", 6, 22);
     }
 
-    // ENV Pro Status
-    M5.Display.setCursor(8, 46);
+    // 2. ENV Pro Status
+    M5.Display.setCursor(6, 40);
     if (envPort != -1) {
         M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
-        M5.Display.printf("ENV Pro [CH%d]: Active       ", envPort);
-        M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-        M5.Display.setCursor(18, 62);
-        M5.Display.printf("Temp:     %5.2f C    ", liveData.temperature);
-        M5.Display.setCursor(18, 78);
-        M5.Display.printf("Humidity: %5.1f %%    ", liveData.humidity);
-        M5.Display.setCursor(18, 94);
-        M5.Display.printf("Pressure: %6.1f hPa  ", liveData.pressure);
+        M5.Display.printf("ENV [CH%d]: %4.1fC | %4.1f%% | %5.0fhPa", 
+            envPort, liveData.temperature, liveData.humidity, liveData.pressure);
     } else {
         M5.Display.setTextColor(TFT_RED, TFT_BLACK);
-        M5.Display.drawString("ENV Pro: [Disconnected]       ", 8, 46);
-        M5.Display.drawString("                              ", 18, 62);
-        M5.Display.drawString("                              ", 18, 78);
-        M5.Display.drawString("                              ", 18, 94);
+        M5.Display.drawString("ENV Pro: [Disconnected]          ", 6, 40);
     }
 
-    // Battery / Status Footer
+    // 3. IMU Status (Accel X, Y, Z in mG)
+    M5.Display.setCursor(6, 58);
+    if (imuPort != -1) {
+        M5.Display.setTextColor(TFT_YELLOW, TFT_BLACK);
+        M5.Display.printf("IMU [CH%d]: Active               ", imuPort);
+        M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+        M5.Display.setCursor(14, 74);
+        M5.Display.printf("X: %-6d  Y: %-6d  Z: %-6d", 
+            liveData.ax / 16, liveData.ay / 16, liveData.az / 16);
+    } else {
+        M5.Display.setTextColor(TFT_RED, TFT_BLACK);
+        M5.Display.drawString("IMU: [Disconnected]              ", 6, 58);
+        M5.Display.drawString("                                 ", 14, 74);
+    }
+
+    // Battery & Status Footer
     M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    M5.Display.setCursor(8, 122);
+    M5.Display.setCursor(6, 122);
     int bat = (int)M5.Power.getBatteryLevel();
     if (bat < 0) bat = 0;
-    M5.Display.printf("Bat: %3d%% | Hot-plug active     ", bat);
+    M5.Display.printf("Bat: %3d%% | Scan: Auto | Rotary: Live", bat);
 }
 
 void setup() {
@@ -146,7 +194,6 @@ void setup() {
     cfg.internal_spk = false;
     M5.begin(cfg);
 
-    // 0 = Upright 240x135 Landscape (Keyboard at bottom)
     M5.Display.setRotation(0);
     M5.Display.setBrightness(160);
     renderStaticUI();
@@ -167,9 +214,10 @@ void loop() {
         lastScan = millis();
     }
 
-    if (millis() - lastPoll > 300) {
+    if (millis() - lastPoll > 150) {
         if (scrollPort != -1) readScrollUnit(scrollPort);
         if (envPort != -1) readENV(envPort);
+        if (imuPort != -1) readIMU(imuPort);
         selectPaHubChannel(0xFF);
         renderUI();
         lastPoll = millis();
