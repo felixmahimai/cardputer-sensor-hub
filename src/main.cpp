@@ -10,6 +10,7 @@
 #define BME688_ADDR  0x77
 #define IMU_ADDR     0x68
 #define BAT_ADC_PIN  10
+#define BTN_G0_PIN   0
 
 Adafruit_BME680 bme(&Wire);
 bool bmeReady = false;
@@ -24,6 +25,8 @@ struct SensorData {
     int16_t ax = 0, ay = 0, az = 0;
     float pitch = 0.0f;
     float roll = 0.0f;
+    float pitchOffset = 0.0f;
+    float rollOffset = 0.0f;
     int batMv = 0;
     int batPct = 0;
 } liveData;
@@ -32,7 +35,7 @@ int8_t scrollPort = -1;
 int8_t envPort = -1;
 int8_t imuPort = -1;
 
-uint8_t brightnessLevels[] = {80, 160, 240};
+uint8_t brightnessLevels[] = {60, 150, 240};
 uint8_t brightnessIndex = 1;
 
 void selectPaHubChannel(uint8_t channel) {
@@ -61,7 +64,7 @@ void readScrollUnit(uint8_t channel) {
     selectPaHubChannel(channel);
     delayMicroseconds(25);
 
-    // Encoder
+    // Encoder Counter
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x10);
     if (Wire.endTransmission() == 0) {
@@ -73,13 +76,23 @@ void readScrollUnit(uint8_t channel) {
         }
     }
 
-    // Button: Active LOW
+    // Encoder Button: Active LOW
     Wire.beginTransmission(SCROLL_ADDR);
     Wire.write(0x20);
     if (Wire.endTransmission() == 0) {
         Wire.requestFrom((uint8_t)SCROLL_ADDR, (uint8_t)1);
         if (Wire.available() >= 1) {
-            liveData.scrollPressed = (Wire.read() == 0x00);
+            bool pressed = (Wire.read() == 0x00);
+            if (!liveData.scrollPressed && pressed) {
+                // Button click resets encoder count to 0
+                Wire.beginTransmission(SCROLL_ADDR);
+                Wire.write(0x10);
+                Wire.write(0x00);
+                Wire.write(0x00);
+                Wire.endTransmission();
+                liveData.scrollCounter = 0;
+            }
+            liveData.scrollPressed = pressed;
         }
     }
 
@@ -95,7 +108,7 @@ void initIMU(uint8_t channel) {
     selectPaHubChannel(channel);
     delayMicroseconds(25);
     Wire.beginTransmission(IMU_ADDR);
-    Wire.write(0x6B); // Wake MPU6886 / 6-axis
+    Wire.write(0x6B); // Wake MPU6886
     Wire.write(0x00);
     Wire.endTransmission();
 }
@@ -116,8 +129,8 @@ void readIMU(uint8_t channel) {
             float ay = (float)liveData.ay;
             float az = (float)liveData.az;
 
-            liveData.pitch = atan2(-ax, sqrt(ay * ay + az * az)) * 180.0f / M_PI;
-            liveData.roll  = atan2(ay, az) * 180.0f / M_PI;
+            liveData.pitch = (atan2(-ax, sqrt(ay * ay + az * az)) * 180.0f / M_PI) - liveData.pitchOffset;
+            liveData.roll  = (atan2(ay, az) * 180.0f / M_PI) - liveData.rollOffset;
         }
     }
 }
@@ -165,12 +178,10 @@ void readENV(uint8_t channel) {
 }
 
 void updateBattery() {
-    // Read raw ADC millivolts on Cardputer ADV battery sense pin
     uint32_t mv = analogReadMilliVolts(BAT_ADC_PIN) * 2;
-    if (mv < 2500) mv = 0; // Filter noise
+    if (mv < 2500) mv = 0;
     liveData.batMv = mv;
 
-    // Standard 3.3V to 4.15V LiPo curve
     if (mv >= 4150) liveData.batPct = 100;
     else if (mv <= 3300) liveData.batPct = 0;
     else liveData.batPct = (int)((mv - 3300) * 100 / 850);
@@ -241,21 +252,39 @@ void renderUI() {
         M5.Display.drawString("                                 ", 14, 96);
     }
 
-    // Footer: Real Battery ADC Voltage and Percentage
+    // Footer
     M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     M5.Display.setCursor(6, 122);
     if (liveData.batMv > 3000) {
-        M5.Display.printf("Bat: %3d%% (%1.2fV) | Btn: G0 (Dim)", 
+        M5.Display.printf("Bat: %3d%% (%1.2fV) | G0: Dim/Zero", 
             liveData.batPct, liveData.batMv / 1000.0f);
     } else {
-        M5.Display.printf("Power: External USB | Btn: G0       ");
+        M5.Display.printf("USB Powered | G0: Dim/Zero         ");
     }
 }
 
-void handleHardwareButtons() {
-    if (M5.BtnA.wasClicked()) {
-        brightnessIndex = (brightnessIndex + 1) % 3;
-        M5.Display.setBrightness(brightnessLevels[brightnessIndex]);
+// Direct GPIO 0 Hardware Button Handling (Short press = Dim, Long press = Zero IMU)
+static unsigned long g0PressTime = 0;
+static bool g0Held = false;
+
+void handleG0Button() {
+    bool pressed = (digitalRead(BTN_G0_PIN) == LOW);
+
+    if (pressed && !g0Held) {
+        g0PressTime = millis();
+        g0Held = true;
+    } else if (!pressed && g0Held) {
+        unsigned long duration = millis() - g0PressTime;
+        if (duration > 1200) {
+            // Long Press: Tare / Zero IMU Angles
+            liveData.pitchOffset += liveData.pitch;
+            liveData.rollOffset  += liveData.roll;
+        } else if (duration > 50) {
+            // Short Click: Cycle Backlight Brightness
+            brightnessIndex = (brightnessIndex + 1) % 3;
+            M5.Display.setBrightness(brightnessLevels[brightnessIndex]);
+        }
+        g0Held = false;
     }
 }
 
@@ -265,6 +294,7 @@ void setup() {
     M5.begin(cfg);
 
     pinMode(BAT_ADC_PIN, INPUT);
+    pinMode(BTN_G0_PIN, INPUT_PULLUP);
 
     M5.Display.setRotation(0);
     M5.Display.setBrightness(brightnessLevels[brightnessIndex]);
@@ -282,9 +312,9 @@ unsigned long lastScan     = 0;
 
 void loop() {
     M5.update();
-    handleHardwareButtons();
+    handleG0Button();
 
-    // Fast polling: Scroll Unit & IMU (every 60ms) for responsive rotary dial
+    // Fast polling: Scroll Unit & IMU (every 60ms)
     if (millis() - lastFastPoll > 60) {
         if (scrollPort != -1) readScrollUnit(scrollPort);
         if (imuPort != -1) readIMU(imuPort);
@@ -293,7 +323,7 @@ void loop() {
         lastFastPoll = millis();
     }
 
-    // Slow polling: ENV Pro (every 1800ms) to prevent sensor plate self-heating
+    // Slow polling: ENV Pro & Battery (every 1800ms)
     if (millis() - lastEnvPoll > 1800) {
         if (envPort != -1) readENV(envPort);
         updateBattery();
