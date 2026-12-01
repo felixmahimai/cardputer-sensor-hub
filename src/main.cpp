@@ -12,17 +12,12 @@
 #define BAT_ADC_PIN  10
 #define BTN_G0_PIN   0
 
-// Cardputer ADV Keyboard Matrix Pins
-#define KB_ROW0 8
-#define KB_ROW1 9
-#define KB_ROW2 11
-#define KB_COL0 13
-#define KB_COL1 15
-#define KB_COL2 3
-#define KB_COL3 4
-#define KB_COL4 5
-#define KB_COL5 6
-#define KB_COL6 7
+// Cardputer ADV 74HC138 Decoder Address Pins
+#define KB_A0 8
+#define KB_A1 9
+#define KB_A2 11
+
+const uint8_t colPins[7] = {13, 15, 3, 4, 5, 6, 7};
 
 Adafruit_BME680 bme(&Wire);
 bool bmeReady = false;
@@ -63,7 +58,7 @@ struct SensorData {
     float pitchOffset = 0.0f;
     float rollOffset = 0.0f;
     
-    // Liquid Ball physics state
+    // Physics Ball
     float ballX = 120.0f;
     float ballY = 67.0f;
     float ballVx = 0.0f;
@@ -81,13 +76,59 @@ int8_t scrollPort = -1;
 int8_t envPort = -1;
 int8_t imuPort = -1;
 
+// Peak Hold & Diagnostic Tracking
+float peakG = 1.0f;
+float peakGyro = 0.0f;
+
+// Settings
 uint8_t brightnessLevels[] = {60, 150, 240};
 uint8_t brightnessIndex = 1;
 bool bmeHeaterEnabled = true;
 uint8_t scrollLedMode = 0;
 
 // -------------------------------------------------------------
-// 4D Tesseract (Hypercube) Geometry: 16 Vertices, 32 Edges
+// Cardputer ADV 74HC138 Keyboard Matrix Scanner
+// -------------------------------------------------------------
+void initCardputerKeyboard() {
+    pinMode(KB_A0, OUTPUT);
+    pinMode(KB_A1, OUTPUT);
+    pinMode(KB_A2, OUTPUT);
+    digitalWrite(KB_A0, LOW);
+    digitalWrite(KB_A1, LOW);
+    digitalWrite(KB_A2, LOW);
+
+    for (int j = 0; j < 7; j++) {
+        pinMode(colPins[j], INPUT_PULLUP);
+    }
+}
+
+void selectKeyboardRow(uint8_t row) {
+    digitalWrite(KB_A0, (row & 0x01) ? HIGH : LOW);
+    digitalWrite(KB_A1, (row & 0x02) ? HIGH : LOW);
+    digitalWrite(KB_A2, (row & 0x04) ? HIGH : LOW);
+    delayMicroseconds(6);
+}
+
+int scanCardputerNavigationKeys() {
+    // Row 5: Column 5 (',' Left), Column 6 ('/' Right)
+    selectKeyboardRow(5);
+    if (digitalRead(colPins[5]) == LOW) return 1; // Left (',')
+    if (digitalRead(colPins[6]) == LOW) return 2; // Right ('/')
+
+    // Row 6: Column 5 ('.' Down), Column 6 (';' Up)
+    selectKeyboardRow(6);
+    if (digitalRead(colPins[6]) == LOW) return 3; // Up (';')
+    if (digitalRead(colPins[5]) == LOW) return 4; // Down ('.')
+
+    // Row 7: Column 6 (Enter)
+    selectKeyboardRow(7);
+    if (digitalRead(colPins[6]) == LOW) return 5; // Enter
+
+    return 0;
+}
+
+// -------------------------------------------------------------
+// 4D Tesseract Geometry: 16 Vertices, 32 Edges
 // -------------------------------------------------------------
 struct Point4D { float x, y, z, w; };
 struct Point2D { int x, y; };
@@ -125,49 +166,7 @@ void initTesseractGeometry() {
 }
 
 // -------------------------------------------------------------
-// Cardputer Keyboard Matrix Scanner (Arrows + Hotkeys)
-// -------------------------------------------------------------
-const uint8_t rowPins[3] = {KB_ROW0, KB_ROW1, KB_ROW2};
-const uint8_t colPins[7] = {KB_COL0, KB_COL1, KB_COL2, KB_COL3, KB_COL4, KB_COL5, KB_COL6};
-
-void initCardputerKeyboard() {
-    for (int i = 0; i < 3; i++) {
-        pinMode(rowPins[i], OUTPUT);
-        digitalWrite(rowPins[i], HIGH);
-    }
-    for (int j = 0; j < 7; j++) {
-        pinMode(colPins[j], INPUT_PULLUP);
-    }
-}
-
-int scanCardputerArrows() {
-    // 0 = None, 1 = Left (','), 2 = Right ('/'), 3 = Up (';'), 4 = Down ('.'), 5 = Enter
-    // Fast scan of arrow cluster rows
-    digitalWrite(KB_ROW0, LOW);
-    digitalWrite(KB_ROW1, HIGH);
-    digitalWrite(KB_ROW2, HIGH);
-    delayMicroseconds(5);
-
-    if (digitalRead(KB_COL5) == LOW) { digitalWrite(KB_ROW0, HIGH); return 1; } // Left
-    if (digitalRead(KB_COL6) == LOW) { digitalWrite(KB_ROW0, HIGH); return 2; } // Right
-
-    digitalWrite(KB_ROW0, HIGH);
-    digitalWrite(KB_ROW1, LOW);
-    delayMicroseconds(5);
-    if (digitalRead(KB_COL6) == LOW) { digitalWrite(KB_ROW1, HIGH); return 3; } // Up
-
-    digitalWrite(KB_ROW1, HIGH);
-    digitalWrite(KB_ROW2, LOW);
-    delayMicroseconds(5);
-    if (digitalRead(KB_COL6) == LOW) { digitalWrite(KB_ROW2, HIGH); return 4; } // Down
-    if (digitalRead(KB_COL5) == LOW) { digitalWrite(KB_ROW2, HIGH); return 5; } // Enter
-
-    digitalWrite(KB_ROW2, HIGH);
-    return 0;
-}
-
-// -------------------------------------------------------------
-// Hardware Communication & I2C
+// I2C & Sensor Bus
 // -------------------------------------------------------------
 void selectPaHubChannel(uint8_t channel) {
     Wire.beginTransmission(PAHUB_ADDR);
@@ -223,8 +222,8 @@ void readScrollUnit(uint8_t channel) {
         setScrollRGB(channel, 0, 160 - (hue % 100), 40 + (hue % 160));
     } else if (scrollLedMode == 1) {
         float tiltErr = sqrt(liveData.pitchSmooth * liveData.pitchSmooth + liveData.rollSmooth * liveData.rollSmooth);
-        if (tiltErr < 2.5f) setScrollRGB(channel, 0, 255, 0);
-        else if (tiltErr < 10.0f) setScrollRGB(channel, 255, 180, 0);
+        if (tiltErr < 1.4f) setScrollRGB(channel, 0, 255, 0);
+        else if (tiltErr < 7.0f) setScrollRGB(channel, 255, 180, 0);
         else setScrollRGB(channel, 255, 0, 0);
     } else {
         setScrollRGB(channel, 0, 0, 0);
@@ -261,38 +260,75 @@ void readIMU(uint8_t channel) {
             float ay = (float)liveData.ay;
             float az = (float)liveData.az;
 
-            liveData.pitch = (atan2(-ax, sqrt(ay * ay + az * az)) * 180.0f / M_PI) - liveData.pitchOffset;
-            liveData.roll  = (atan2(ay, az) * 180.0f / M_PI) - liveData.rollOffset;
+            // Pitch & Roll matching resting negative-Z orientation
+            liveData.pitch = (atan2(ax, -az) * 180.0f / M_PI) - liveData.pitchOffset;
+            liveData.roll  = (atan2(ay, -az) * 180.0f / M_PI) - liveData.rollOffset;
 
-            // Liquid Smoothing (EMA Filter)
-            liveData.pitchSmooth += (liveData.pitch - liveData.pitchSmooth) * 0.22f;
-            liveData.rollSmooth  += (liveData.roll  - liveData.rollSmooth) * 0.22f;
+            // Fluid Low-pass Smoothing Filter
+            liveData.pitchSmooth += (liveData.pitch - liveData.pitchSmooth) * 0.18f;
+            liveData.rollSmooth  += (liveData.roll  - liveData.rollSmooth) * 0.18f;
 
-            // 4D Rotation driven by Gyro Z rate
-            liveData.angle4D += (liveData.gz / 1000.0f) * 0.05f + 0.015f;
+            // Track Peak G-Force & Peak Angular Velocity
+            float currentG = sqrt(ax * ax + ay * ay + az * az) / 2048.0f;
+            if (currentG > peakG) peakG = currentG;
+
+            float currentGyro = sqrt((float)liveData.gx * liveData.gx + 
+                                     (float)liveData.gy * liveData.gy + 
+                                     (float)liveData.gz * liveData.gz) / 65.5f;
+            if (currentGyro > peakGyro) peakGyro = currentGyro;
+
+            // 4D Rotation Phase linked to Gyro Z
+            float spinRate = abs(liveData.gz) > 180 ? (liveData.gz / 1000.0f) * 0.04f : 0.008f;
+            liveData.angle4D += spinRate;
         }
     }
 
-    // Liquid Verlet Physics for 2D Ball
-    float targetAx = liveData.rollSmooth * 0.38f;
-    float targetAy = -liveData.pitchSmooth * 0.38f;
+    // Ball Physics: Responsive, Viscous Liquid Feel
+    float targetAx = -liveData.rollSmooth * 0.32f;
+    float targetAy = -liveData.pitchSmooth * 0.32f;
 
-    liveData.ballVx = (liveData.ballVx + targetAx) * 0.88f; // Viscous liquid drag
-    liveData.ballVy = (liveData.ballVy + targetAy) * 0.88f;
+    liveData.ballVx = (liveData.ballVx + targetAx) * 0.84f;
+    liveData.ballVy = (liveData.ballVy + targetAy) * 0.84f;
 
     liveData.ballX += liveData.ballVx;
     liveData.ballY += liveData.ballVy;
 
-    // Smooth circular boundary clamp (Radius = 45px)
+    // Center Magnetic Snap (< 1.4 degrees of tilt)
+    float tiltError = sqrt(liveData.pitchSmooth * liveData.pitchSmooth + liveData.rollSmooth * liveData.rollSmooth);
+    if (tiltError < 1.4f) {
+        liveData.ballX += (120.0f - liveData.ballX) * 0.25f;
+        liveData.ballY += (67.0f - liveData.ballY) * 0.25f;
+        liveData.ballVx *= 0.5f;
+        liveData.ballVy *= 0.5f;
+    }
+
+    // Circular boundary clamp
     float dx = liveData.ballX - 120.0f;
     float dy = liveData.ballY - 67.0f;
     float dist = sqrt(dx * dx + dy * dy);
-    if (dist > 44.0f) {
-        liveData.ballX = 120.0f + (dx / dist) * 44.0f;
-        liveData.ballY = 67.0f + (dy / dist) * 44.0f;
-        liveData.ballVx *= 0.4f;
-        liveData.ballVy *= 0.4f;
+    if (dist > 43.0f) {
+        liveData.ballX = 120.0f + (dx / dist) * 43.0f;
+        liveData.ballY = 67.0f + (dy / dist) * 43.0f;
+        liveData.ballVx *= 0.3f;
+        liveData.ballVy *= 0.3f;
     }
+}
+
+// 20-Sample Averaged Zero-Tare Calibration
+void performIMUTare() {
+    if (imuPort == -1) return;
+    float sumP = 0.0f;
+    float sumR = 0.0f;
+    for (int i = 0; i < 20; i++) {
+        readIMU(imuPort);
+        sumP += liveData.pitch;
+        sumR += liveData.roll;
+        delay(5);
+    }
+    liveData.pitchOffset += (sumP / 20.0f);
+    liveData.rollOffset  += (sumR / 20.0f);
+    peakG = 1.0f;
+    peakGyro = 0.0f;
 }
 
 void configureBME() {
@@ -351,14 +387,21 @@ void updateBattery() {
 }
 
 // -------------------------------------------------------------
-// UI Screen Renderers
+// UI Rendering
 // -------------------------------------------------------------
 void renderHeader(const char* title) {
     canvas.setTextSize(1);
     canvas.setTextColor(TFT_CYAN, TFT_BLACK);
     canvas.drawString(title, 6, 4);
+
+    // Persistent PaHUB Active Port Map Badge
     canvas.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    canvas.drawString("CARDPUTER OS", 162, 4);
+    canvas.setCursor(144, 4);
+    canvas.printf("[%d:E %d:I %d:S]", 
+        envPort != -1 ? envPort : -1, 
+        imuPort != -1 ? imuPort : -1, 
+        scrollPort != -1 ? scrollPort : -1);
+
     canvas.drawFastHLine(0, 16, 240, TFT_DARKGREY);
 }
 
@@ -368,19 +411,19 @@ void renderFooter() {
     canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     
     for (int i = 0; i < SCREEN_COUNT; i++) {
-        if (i == (int)currentScreen) canvas.fillCircle(18 + (i * 12), 126, 3, TFT_CYAN);
-        else canvas.drawCircle(18 + (i * 12), 126, 2, TFT_DARKGREY);
+        if (i == (int)currentScreen) canvas.fillCircle(16 + (i * 11), 126, 3, TFT_CYAN);
+        else canvas.drawCircle(16 + (i * 11), 126, 2, TFT_DARKGREY);
     }
 
     if (liveData.batMv > 3000) {
-        canvas.setCursor(105, 122);
+        canvas.setCursor(92, 122);
         canvas.printf("%3d%% %1.2fV", liveData.batPct, liveData.batMv / 1000.0f);
     } else {
-        canvas.drawString("USB Pwr", 105, 122);
+        canvas.drawString("USB Pwr", 92, 122);
     }
     
     canvas.setTextColor(TFT_YELLOW, TFT_BLACK);
-    canvas.drawString("Arrows/Scroll", 162, 122);
+    canvas.drawString("Keys/Dial", 176, 122);
 }
 
 void drawScreenDashboard() {
@@ -417,7 +460,7 @@ void drawScreenDashboard() {
         canvas.printf("Pitch: %+5.1f deg | Roll: %+5.1f deg", liveData.pitchSmooth, liveData.rollSmooth);
         canvas.setCursor(14, 96);
         canvas.setTextColor(TFT_DARKGREY, TFT_BLACK);
-        canvas.printf("mG: X:%-4d Y:%-4d Z:%-4d", liveData.ax/100, liveData.ay/100, liveData.az/100);
+        canvas.printf("Peak G: %1.2fg | Peak w: %3.0fd/s", peakG, peakGyro);
     } else {
         canvas.setTextColor(TFT_RED, TFT_BLACK);
         canvas.drawString("IMU: [Disconnected]", 6, 68);
@@ -432,19 +475,21 @@ void drawScreenBallLevel() {
     const int cx = 120;
     const int cy = 67;
 
-    canvas.drawCircle(cx, cy, 12, TFT_DARKGREY);
-    canvas.drawCircle(cx, cy, 28, TFT_DARKGREY);
-    canvas.drawCircle(cx, cy, 44, TFT_DARKGREY);
-    canvas.drawFastHLine(cx - 48, cy, 96, TFT_DARKGREY);
-    canvas.drawFastVLine(cx, cy - 46, 92, TFT_DARKGREY);
-
     float tiltError = sqrt(liveData.pitchSmooth * liveData.pitchSmooth + liveData.rollSmooth * liveData.rollSmooth);
-    uint16_t ballColor = (tiltError < 2.0f) ? TFT_GREEN : ((tiltError < 7.0f) ? TFT_YELLOW : TFT_RED);
+    bool isLevel = (tiltError < 1.4f);
 
-    // Liquid Glass Highlight & Outer Halo
-    canvas.fillCircle((int)liveData.ballX, (int)liveData.ballY, 7, ballColor);
-    canvas.drawCircle((int)liveData.ballX, (int)liveData.ballY, 7, TFT_WHITE);
-    canvas.drawPixel((int)liveData.ballX - 2, (int)liveData.ballY - 2, TFT_WHITE); // Specular gleam
+    uint16_t ringColor = isLevel ? TFT_GREEN : TFT_DARKGREY;
+    canvas.drawCircle(cx, cy, 10, ringColor);
+    canvas.drawCircle(cx, cy, 26, TFT_DARKGREY);
+    canvas.drawCircle(cx, cy, 42, TFT_DARKGREY);
+    canvas.drawFastHLine(cx - 46, cy, 92, TFT_DARKGREY);
+    canvas.drawFastVLine(cx, cy - 44, 88, TFT_DARKGREY);
+
+    uint16_t ballColor = isLevel ? TFT_GREEN : ((tiltError < 6.0f) ? TFT_YELLOW : TFT_RED);
+
+    canvas.fillCircle((int)liveData.ballX, (int)liveData.ballY, 6, ballColor);
+    canvas.drawCircle((int)liveData.ballX, (int)liveData.ballY, 6, TFT_WHITE);
+    canvas.drawPixel((int)liveData.ballX - 2, (int)liveData.ballY - 2, TFT_WHITE);
 
     canvas.setTextColor(TFT_WHITE, TFT_BLACK);
     canvas.setCursor(6, 22);
@@ -452,17 +497,17 @@ void drawScreenBallLevel() {
     canvas.setCursor(6, 34);
     canvas.printf("R: %+4.1f", liveData.rollSmooth);
 
-    canvas.setCursor(184, 22);
-    if (tiltError < 2.0f) {
+    canvas.setCursor(182, 22);
+    if (isLevel) {
         canvas.setTextColor(TFT_GREEN, TFT_BLACK);
-        canvas.drawString("LEVEL", 192, 22);
+        canvas.drawString("CENTER", 188, 22);
     } else {
         canvas.setTextColor(TFT_ORANGE, TFT_BLACK);
-        canvas.drawString("TILT", 196, 22);
+        canvas.drawString("TILTED", 188, 22);
     }
     
     canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    canvas.drawString("Click: Tare", 170, 104);
+    canvas.drawString("Enter: Tare", 168, 104);
 
     renderFooter();
 }
@@ -470,7 +515,6 @@ void drawScreenBallLevel() {
 void drawScreen4D() {
     renderHeader("4D Hypercube (Tesseract)");
 
-    // Convert Pitch/Roll to Radians
     float radPitch = liveData.pitchSmooth * M_PI / 180.0f;
     float radRoll  = liveData.rollSmooth  * M_PI / 180.0f;
 
@@ -481,25 +525,22 @@ void drawScreen4D() {
     Point2D projected[16];
     const int originX = 120;
     const int originY = 67;
-    const float scale = 22.0f; // Sized compact to prevent overlap with header/footer
+    const float scale = 20.0f;
 
     for (int i = 0; i < 16; i++) {
         Point4D p = tesseractVertices[i];
 
-        // 4D Rotation in XW-Plane (Folding into 4th Dimension)
         float x_rot = p.x * cos4D - p.w * sin4D;
         float w_rot = p.x * sin4D + p.w * cos4D;
         float y_rot = p.y;
         float z_rot = p.z;
 
-        // 4D to 3D Stereographic Projection
         float dist4D = 2.4f;
         float w_inv = 1.0f / (dist4D - w_rot);
         float x3 = x_rot * w_inv * scale;
         float y3 = y_rot * w_inv * scale;
         float z3 = z_rot * w_inv * scale;
 
-        // 3D Spatial Rotation (Roll + Pitch)
         float x_roll = x3 * cosR - y3 * sinR;
         float y_roll = x3 * sinR + y3 * cosR;
 
@@ -507,25 +548,24 @@ void drawScreen4D() {
         float y_final = y_roll * cosP - z3 * sinP;
         float z_final = y_roll * sinP + z3 * cosP;
 
-        // 3D to 2D Perspective Projection
         float dist3D = 90.0f;
         float z_inv = 1.0f / (dist3D + z_final);
         projected[i].x = originX + (int)(x_final * dist3D * z_inv);
         projected[i].y = originY + (int)(y_final * dist3D * z_inv);
     }
 
-    // Draw 32 Tesseract Edges
     for (int i = 0; i < 32; i++) {
         int v0 = tesseractEdges[i][0];
         int v1 = tesseractEdges[i][1];
-        // Inner and outer hypercube edges differentiated by color
         uint16_t edgeColor = (tesseractVertices[v0].w == tesseractVertices[v1].w) ? TFT_CYAN : TFT_MAGENTA;
         canvas.drawLine(projected[v0].x, projected[v0].y, projected[v1].x, projected[v1].y, edgeColor);
     }
 
     canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     canvas.setCursor(6, 22);
-    canvas.printf("W-Rot: %3.0f", fmod(liveData.angle4D * 57.3f, 360.0f));
+    canvas.printf("G-Peak: %1.2fg", peakG);
+    canvas.setCursor(6, 34);
+    canvas.printf("w-Peak: %3.0f", peakGyro);
 
     renderFooter();
 }
@@ -626,9 +666,9 @@ void drawScreenSettings() {
 
     canvas.drawFastHLine(10, 78, 220, TFT_DARKGREY);
     canvas.setTextColor(TFT_YELLOW, TFT_BLACK);
-    canvas.drawString("Controls:", 12, 86);
+    canvas.drawString("Navigation:", 12, 86);
     canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    canvas.drawString("Arrows/Scroll: Move | Enter/Click: Select | G0: Home", 12, 100);
+    canvas.drawString("Arrows (/ , ; .) | Enter: Tare | G0: Home", 12, 100);
 
     renderFooter();
 }
@@ -650,25 +690,27 @@ void renderCurrentScreen() {
 }
 
 // -------------------------------------------------------------
-// Unified Navigation (Keyboard Arrows + Rotary Dial + G0)
+// Unified Navigation Handling
 // -------------------------------------------------------------
 void handleNavigation() {
-    // 1. Keyboard Arrows Check
+    // 1. Keyboard 74HC138 Arrow Decoder
     static unsigned long lastKeyScan = 0;
-    if (millis() - lastKeyScan > 120) {
-        int keyAction = scanCardputerArrows();
-        if (keyAction == 1 || keyAction == 3) { // Left or Up
+    static int lastKey = 0;
+    int currentKey = scanCardputerNavigationKeys();
+
+    if (currentKey != 0 && currentKey != lastKey && millis() - lastKeyScan > 150) {
+        if (currentKey == 1 || currentKey == 3) { // Left (',') or Up (';')
             currentScreen = (AppScreen)((currentScreen - 1 + SCREEN_COUNT) % SCREEN_COUNT);
-        } else if (keyAction == 2 || keyAction == 4) { // Right or Down
+        } else if (currentKey == 2 || currentKey == 4) { // Right ('/') or Down ('.')
             currentScreen = (AppScreen)((currentScreen + 1) % SCREEN_COUNT);
-        } else if (keyAction == 5) { // Enter Key
-            if (currentScreen == APP_IMU_BALL) {
-                liveData.pitchOffset += liveData.pitchSmooth;
-                liveData.rollOffset  += liveData.rollSmooth;
+        } else if (currentKey == 5) { // Enter Key -> 20-Sample Averaged Zero-Tare
+            if (currentScreen == APP_IMU_BALL || currentScreen == APP_IMU_4D) {
+                performIMUTare();
             }
         }
         lastKeyScan = millis();
     }
+    lastKey = currentKey;
 
     // 2. Rotary Encoder
     int delta = liveData.scrollCounter - previousEncoder;
@@ -678,12 +720,11 @@ void handleNavigation() {
         previousEncoder = liveData.scrollCounter;
     }
 
-    // 3. Scroll Button
+    // 3. Scroll Button Click
     static bool lastBtn = false;
     if (!lastBtn && liveData.scrollPressed) {
-        if (currentScreen == APP_IMU_BALL) {
-            liveData.pitchOffset += liveData.pitchSmooth;
-            liveData.rollOffset  += liveData.rollSmooth;
+        if (currentScreen == APP_IMU_BALL || currentScreen == APP_IMU_4D) {
+            performIMUTare();
         } else if (currentScreen == APP_SCROLL) {
             scrollLedMode = (scrollLedMode + 1) % 3;
         } else if (currentScreen == APP_SETTINGS) {
@@ -693,7 +734,7 @@ void handleNavigation() {
     }
     lastBtn = liveData.scrollPressed;
 
-    // 4. G0 Tactile Switch
+    // 4. Hardware G0 Button
     static unsigned long g0Time = 0;
     static bool g0Active = false;
     bool g0Pressed = (digitalRead(BTN_G0_PIN) == LOW);
@@ -747,7 +788,7 @@ void loop() {
     M5.update();
     handleNavigation();
 
-    // 50 FPS fast poll for liquid ball and 4D projection
+    // 50 FPS polling for liquid physics and 4D Tesseract
     if (millis() - lastFastPoll > 20) {
         if (scrollPort != -1) readScrollUnit(scrollPort);
         if (imuPort != -1) readIMU(imuPort);
@@ -756,7 +797,7 @@ void loop() {
         lastFastPoll = millis();
     }
 
-    // 1800ms slow poll for BME688 & battery
+    // 1800ms polling for BME688 & battery
     if (millis() - lastEnvPoll > 1800) {
         if (envPort != -1) readENV(envPort);
         updateBattery();
@@ -764,7 +805,6 @@ void loop() {
         lastEnvPoll = millis();
     }
 
-    // Periodic port scan
     if (millis() - lastScan > 4500) {
         scanPorts();
         lastScan = millis();
